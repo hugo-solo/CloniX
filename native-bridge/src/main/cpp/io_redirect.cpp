@@ -40,6 +40,8 @@
 #include <sys/system_properties.h>
 #include <signal.h>
 #include <android/log.h>
+#include <android/dlext.h>
+#include <dlfcn.h>
 #include <cstdio>
 #include <mutex>
 #include <atomic>
@@ -79,6 +81,9 @@ using statfs_func_t = int (*)(const char* path, struct statfs* buf);
 using statvfs64_func_t = int (*)(const char* path, struct statvfs64* buf);
 using statvfs_func_t = int (*)(const char* path, struct statvfs* buf);
 using sys_prop_get_func_t = int (*)(const char* name, char* value);
+using dlopen_func_t = void* (*)(const char* filename, int flags);
+using android_dlopen_ext_func_t = void* (*)(const char* filename, int flags,
+                                           const android_dlextinfo* extinfo);
 
 static openat_func_t orig_openat = nullptr;
 static open_func_t orig_open = nullptr;
@@ -106,6 +111,8 @@ static statfs_func_t orig_statfs = nullptr;
 static statvfs64_func_t orig_statvfs64 = nullptr;
 static statvfs_func_t orig_statvfs = nullptr;
 static sys_prop_get_func_t orig_system_property_get = nullptr;
+static dlopen_func_t orig_dlopen = nullptr;
+static android_dlopen_ext_func_t orig_android_dlopen_ext = nullptr;
 
 static std::mutex g_init_mutex;
 static std::once_flag g_install_once;
@@ -428,6 +435,34 @@ static std::string redirect_Path(const char* pathname, void* caller_addr) {
     }
 
     return path;
+}
+
+// Android's linker opens libraries itself, bypassing our libc openat hook.
+// WhatsApp's SoLoader can pass an original-package /data/data path to
+// System.load(); redirect it before the linker resolves the library.
+static void* hooked_dlopen(const char* filename, int flags) {
+    if (!orig_dlopen) return nullptr;
+    if (!filename || !g_hooks_active.load(std::memory_order_acquire)) {
+        return orig_dlopen(filename, flags);
+    }
+    std::string redirected = redirect_Path(filename, __builtin_return_address(0));
+    if (redirected != filename) {
+        LOGI("dlopen path redirected: %s -> %s", filename, redirected.c_str());
+    }
+    return orig_dlopen(redirected.c_str(), flags);
+}
+
+static void* hooked_android_dlopen_ext(const char* filename, int flags,
+                                       const android_dlextinfo* extinfo) {
+    if (!orig_android_dlopen_ext) return nullptr;
+    if (!filename || !g_hooks_active.load(std::memory_order_acquire)) {
+        return orig_android_dlopen_ext(filename, flags, extinfo);
+    }
+    std::string redirected = redirect_Path(filename, __builtin_return_address(0));
+    if (redirected != filename) {
+        LOGI("android_dlopen_ext path redirected: %s -> %s", filename, redirected.c_str());
+    }
+    return orig_android_dlopen_ext(redirected.c_str(), flags, extinfo);
 }
 
 static int hooked_openat(int dirfd, const char* pathname, int flags, mode_t mode) {
@@ -889,6 +924,18 @@ static bool install_Hooks_Internal() {
 
     // 13. ptrace
     shadowhook_hook_sym_name("libc.so", "ptrace", (void*)hooked_ptrace, (void**)&orig_ptrace);
+
+    // The dynamic linker does not use the hooked libc openat entry point.
+    // Intercept both public loading APIs used by System.load/SoLoader.
+    void* dl = shadowhook_hook_sym_name("libdl.so", "dlopen", (void*)hooked_dlopen,
+                                        (void**)&orig_dlopen);
+    void* ext = shadowhook_hook_sym_name("libdl.so", "android_dlopen_ext",
+                                         (void*)hooked_android_dlopen_ext,
+                                         (void**)&orig_android_dlopen_ext);
+    if (!dl || !ext || !orig_dlopen || !orig_android_dlopen_ext) {
+        LOGW("Dynamic linker path redirection unavailable (dlopen=%d, android_dlopen_ext=%d)",
+             dl != nullptr, ext != nullptr);
+    }
 
     g_installing.store(false, std::memory_order_release);
     return openat_hooked;
