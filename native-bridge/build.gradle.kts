@@ -10,8 +10,8 @@ android {
         minSdk = 28
         externalNativeBuild {
             cmake {
-                // LSPlant's prefab package ships a shared-STL library
-                arguments += "-DANDROID_STL=c++_shared"
+                // Keep our C++ runtime private: WhatsApp ships its own libc++_shared.so.
+                arguments += "-DANDROID_STL=c++_static"
             }
         }
         ndk {
