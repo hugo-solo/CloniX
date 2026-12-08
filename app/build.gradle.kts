@@ -12,7 +12,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.cloneforge"
+        applicationId = "dev.cloneforge.pixel10a"
         minSdk = 28
         targetSdk = 34
         versionCode = 2
