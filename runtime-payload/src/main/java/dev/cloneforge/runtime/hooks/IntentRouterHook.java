@@ -19,8 +19,8 @@ import java.lang.reflect.Proxy;
  * Installs pure-reflection dynamic proxies on:
  *  - android.app.IActivityManager  (obtained from ActivityManagerNative.getDefault() /
  *    the ActivityManager.IActivityManagerSingleton Singleton field)
- *  - android.app.IActivityTaskManager (ActivityThread.sActivityTaskManager on API 31+,
- *    with legacy "sATM" fallback on API 30)
+ *  - android.app.IActivityTaskManager (ActivityTaskManager.IActivityTaskManagerSingleton,
+ *    with legacy ActivityThread fields as fallback)
  *
  * Behaviors:
  *  1. Any Binder call carrying an Intent whose explicit ComponentName package OR setPackage()
@@ -76,11 +76,13 @@ public final class IntentRouterHook {
             Log.w(TAG, "IActivityManager proxy not installed: " + t);
         }
 
-        // ---- 2. IActivityTaskManager (API 30/31+) ----------------------------------------
+        // ---- 2. IActivityTaskManager (API 29+) -------------------------------------------
         try {
             if (hookActivityTaskManager(originalPkg, clonePkg)) {
                 anyInstalled = true;
                 Log.i(TAG, "IActivityTaskManager proxy installed (activity starts routed)");
+            } else {
+                Log.w(TAG, "IActivityTaskManager proxy unavailable; activity starts not routed");
             }
         } catch (Throwable t) {
             Log.w(TAG, "IActivityTaskManager proxy not installed: " + t);
@@ -151,6 +153,35 @@ public final class IntentRouterHook {
     // ---------------------------------------------------------------------------------------------
     @SuppressLint({"PrivateApi", "DiscouragedPrivateApi"})
     private static boolean hookActivityTaskManager(String originalPkg, String clonePkg) throws Exception {
+        // Activity.startActivityForResult reaches ActivityTaskManager.getService() on modern
+        // Android. Hook the Singleton it actually reads, rather than only ActivityThread.
+        try {
+            Class<?> manager = Class.forName("android.app.ActivityTaskManager");
+            Field singletonField = findField(manager, "IActivityTaskManagerSingleton");
+            if (singletonField != null) {
+                Object singleton = singletonField.get(null);
+                if (singleton != null) {
+                    Object real = extractSingletonValue(singleton);
+                    if (real == null) {
+                        Method getService = manager.getDeclaredMethod("getService");
+                        getService.setAccessible(true);
+                        real = getService.invoke(null);
+                    }
+                    if (real != null) {
+                        Class<?> iface = Class.forName("android.app.IActivityTaskManager");
+                        Object proxy = Proxy.newProxyInstance(iface.getClassLoader(),
+                                new Class<?>[]{iface},
+                                new IntentRewriteHandler(originalPkg, clonePkg, real));
+                        writeSingletonValue(singleton, proxy);
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ActivityTaskManager Singleton proxy not installed: " + t);
+        }
+
+        // Older devices may hold a direct service reference in ActivityThread.
         Class<?> activityThread = Class.forName("android.app.ActivityThread");
         Object thread = activityThread.getDeclaredMethod("currentActivityThread").invoke(null);
         if (thread == null) {

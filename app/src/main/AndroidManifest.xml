@@ -11,7 +11,7 @@
 
     <application
         android:name="dev.cloneforge.app.CloneForgeApp"
-        android:label="CloniX Test"
+        android:label="CloniX Test 1.1.3"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.CloneForge"
         android:largeHeap="true"

@@ -12,11 +12,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.cloneforge.pixel10b"
+        applicationId = "dev.cloneforge"
         minSdk = 28
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.2"
+        versionCode = 4
+        versionName = "1.1.3"
     }
 
     signingConfigs {
